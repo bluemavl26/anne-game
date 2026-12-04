@@ -2,11 +2,16 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#dde6fa">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="앤의 퇴근길">
 <title>앤의 퇴근길: 픽셀 사수 작전 2</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/galmuri@latest/dist/galmuri.css">
 <style>
-  html,body{margin:0;height:100%;background:#dde6fa;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  html,body{margin:0;height:100%;height:100dvh;background:#dde6fa;display:flex;align-items:center;justify-content:center;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
+  body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);box-sizing:border-box}
   canvas{display:block;outline:none;touch-action:none;-webkit-tap-highlight-color:transparent}
 </style>
 </head>
@@ -17,7 +22,7 @@
    앤의 퇴근길: 픽셀 사수 작전  —  ctrl N mini game (1000×1000)
    피드백 유령을 피해 에셋을 전부 모으면… 최종 보스 AI 등장! 퇴근 문까지 도망쳐라 (v2)
    ========================================================== */
-const W = 1000, H = 1000;
+let W = 1000, H = 1000;
 // # 벽 · . 길 · o 에셋 파일 · P 앤 시작 · G 유령 시작
 const MAP = [
   '#############',
@@ -34,22 +39,53 @@ const MAP = [
   '#o.#.....#.o#',
   '#############',
 ];
-const N = MAP.length, T = 50;
-const GX = 48, GY = 312;
+const N = MAP.length;
+let T = 50, GX = 48, GY = 312;
+const SLOW_MS = 7000, SLOW_RATE = 0.3;   // 모래시계: 7초간 유령 30% 속도
 const LIVES = 3, GEMS = 16, SKILL_MAX = 5, P_SPEED = 5.6, G_SPEED = 4.0, FREEZE_MS = 5000;
 
-const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-// 반응형: 창 크기에 맞춰 정사각형으로 맞추고(최대 1000px), 선명도 유지
-let SCALE = 1;
+const cv = document.getElementById('c');
+let ctx = cv.getContext('2d');
+// 반응형: 가로 화면 = 1000×1000 데스크탑 배치 / 세로 화면(모바일) = 600×1040 세로 배치
+let SCALE = 1, L, PAD, BTN, ROTATE = false;
+const LAYOUTS = {
+  desktop: { mobile: false, W: 1000, H: 1000, T: 50, GX: 48, GY: 312,
+    pop: { x: 708, y: 126, w: 254, h: 430, fs: 18, lh: 27, msgY: 62, lines: 5, clearY: 110, clearFs: 34, boxH: 224, tail: true },
+    pad: { cx: 838, cy: 650, k: 74 }, btn: { x: 722, y: 830, w: 232, h: 78 } },
+  mobile: { mobile: true, W: 600, H: 1040, T: 44, GX: 14, GY: 152,
+    pop: { x: 14, y: 738, w: 262, h: 290, fs: 15, lh: 21, msgY: 56, lines: 3, clearY: 70, clearFs: 26, boxH: 150, tail: false },
+    pad: { cx: 438, cy: 812, k: 68 }, btn: { x: 290, y: 900, w: 296, h: 74 } }
+};
+let mazeLayer = null;
+// 세로 화면: 폰 비율에 맞춰 논리 높이를 늘리고, 남는 공간은 버튼·팝업을 키우는 데 씀
+function mobileLayout(vw, vh) {
+  const W = 600, H = Math.round(Math.max(1040, Math.min(1320, W * vh / vw)));
+  const top = 738, k = Math.max(62, Math.min(88, Math.floor((H - top - 14 - 104) / 2 - 4)));
+  const span = 1.5 * k + 8, cx = W - 14 - span;
+  const cy = top + 4 + k + 8, btnY = cy + k + 14, btnH = Math.min(96, H - 16 - btnY);
+  const px = 14, pw = Math.floor(cx - span - 12 - px), ph = H - 14 - top;
+  return { mobile: true, W, H, T: 44, GX: 14, GY: 152,
+    pop: { x: px, y: top, w: pw, h: ph, fs: 19, lh: 26, msgY: 60, lines: Math.min(5, 3 + Math.floor((ph - 290) / 60)),
+      clearY: 70, clearFs: 26, boxH: Math.min(ph - 140, 250), tail: false },
+    pad: { cx, cy, k }, btn: { x: Math.round(cx - span), y: btnY, w: Math.round(span * 2), h: btnH } };
+}
 function fit() {
-  const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const size = Math.floor(Math.min(window.innerWidth, window.innerHeight, 1000));
-  cv.style.width = cv.style.height = size + 'px';
-  cv.width = cv.height = Math.round(size * dpr);
+  const vv = window.visualViewport;
+  const vw = vv ? vv.width : window.innerWidth, vh = vv ? vv.height : window.innerHeight;
+  L = vh > vw * 1.15 ? mobileLayout(vw, vh) : LAYOUTS.desktop;
+  ({ W, H, T, GX, GY } = L); PAD = L.pad; BTN = L.btn;
+  const dpr = Math.min(L.mobile ? 2 : 3, Math.max(1, window.devicePixelRatio || 1));   // 모바일은 2배까지만 (배터리·발열)
+  const css = Math.min(vw / W, vh / H, L.mobile ? 1.5 : 1);
+  ROTATE = vh < 500 && vw > vh && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+  cv.style.width = Math.floor(W * css) + 'px'; cv.style.height = Math.floor(H * css) + 'px';
+  cv.width = Math.round(W * css * dpr); cv.height = Math.round(H * css * dpr);
   SCALE = cv.width / W;
+  mazeLayer = null;
 }
 fit();
 addEventListener('resize', fit);
+addEventListener('orientationchange', () => setTimeout(fit, 200));
+if (window.visualViewport) visualViewport.addEventListener('resize', fit);
 cv.focus();
 
 const img = src => { const i = new Image(); i.src = 'data:image/png;base64,' + src; return i; };
@@ -176,12 +212,15 @@ function newGame(phase = 'play') {
   // 다이아(에셋 조각)는 매 판 랜덤 배치, 시작점 근처 제외
   shuffle(floors).filter(f => Math.abs(f.x - start.x) + Math.abs(f.y - start.y) > 2).slice(0, GEMS)
     .forEach(f => cell[f.y][f.x] = 2);
+  // 모래시계 1개: 남은 빈 길 중 시작점에서 떨어진 곳
+  const hg = floors.find(f => cell[f.y][f.x] === 0 && Math.abs(f.x - start.x) + Math.abs(f.y - start.y) > 4);
+  if (hg) cell[hg.y][hg.x] = 4;
   ghosts.forEach((g, i) => { g.label = COPY.ghosts[i]; g.no = i + 1; g.delay = i * 1600; });
   // 바닥 장식 반짝이
   const sparkles = shuffle([...floors]).slice(0, 10).map(f => ({ ...f, ph: Math.random() * 6 }));
   S = {
     phase, cell, files, ghosts, start, sparkles, total: GEMS + fi, got: 0, lives: LIVES, gauge: 0,
-    p: null, want: null, moved: false, boss: null, exit: null, bossIntroUntil: 0, shout: null, mood: { kind: 'normal', t: 0 }, frozenUntil: 0, readyUntil: 0, clock: 0, keyT: {},
+    p: null, want: null, moved: false, boss: null, exit: null, bossIntroUntil: 0, shout: null, mood: { kind: 'normal', t: 0 }, frozenUntil: 0, slowUntil: 0, readyUntil: 0, clock: 0, keyT: {},
     floats: [], fx: [], hurtT: -9999, shakeT: -9999, endT: 0, endCopy: '',
     msg: { text: '오늘도 칼퇴 사수!\n에셋 다 모으면 퇴근!', t: performance.now(), tone: 'info' }
   };
@@ -197,6 +236,7 @@ function resetActors() {
   S.frozenUntil = 0;
 }
 
+const buzz = ms => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 function say(t, tone = 'info') { S.msg = { text: t, t: performance.now(), tone }; }
 function float(x, y, t, color = C.ink) { S.floats.push({ x, y, t, color, t0: performance.now() }); }
 function setMood(kind) { S.mood = { kind, t: performance.now() }; }
@@ -220,7 +260,7 @@ function stepPlayer(dt) {
   }
   if (p.dx) p.face = p.dx;
   p.walk += dt;
-  p.t += P_SPEED * dt;
+  p.t += (S.boss ? P_SPEED : P_SPEED / 2) * dt;   // 보스 전에는 절반 속도
   while (p.t >= 1) {
     p.t -= 1; p.x += p.dx; p.y += p.dy;
     eat(p.x, p.y);
@@ -233,8 +273,16 @@ function stepPlayer(dt) {
 
 function eat(x, y) {
   const c = S.cell[y][x];
+  if (c === 4) {                                   // 모래시계 (수집 개수엔 안 들어감)
+    S.cell[y][x] = 0; S.slowUntil = S.clock + SLOW_MS;
+    setMood('happy'); buzz(40);
+    S.fx.push({ kind: 'slow', x, y, t0: performance.now() });
+    float(x, y, '모래시계! 유령 슬로우', '#b8860b');
+    say('모래시계 획득!\n유령들이 아주 느려졌어요', 'good');
+    return;
+  }
   if (c !== 2 && c !== 3) return;
-  S.cell[y][x] = 0; S.got++; setMood('happy');
+  S.cell[y][x] = 0; S.got++; setMood('happy'); buzz(c === 3 ? 25 : 8);
   const wasFull = S.gauge >= SKILL_MAX;
   S.gauge = Math.min(SKILL_MAX, S.gauge + (c === 3 ? 2 : 1));
   if (c === 3) {
@@ -249,7 +297,7 @@ function eat(x, y) {
 function useSkill() {
   if (S.phase !== 'play' || S.clock < S.readyUntil) return;
   if (S.gauge < SKILL_MAX) { say(`스킬 게이지 충전 중…\n에셋 ${SKILL_MAX - S.gauge}개 더 모으면 발동!`); return; }
-  S.gauge = 0; S.frozenUntil = S.clock + FREEZE_MS;
+  S.gauge = 0; S.frozenUntil = S.clock + FREEZE_MS; buzz(30);
   S.fx.push({ x: S.p.x, y: S.p.y, t0: performance.now() });
   say(COPY.skill, 'good');
 }
@@ -284,7 +332,7 @@ function startBoss() {
   S.bossIntroUntil = S.clock + 2200;
   S.readyUntil = S.clock + 2200;
   S.shout = { text: BOSS_LINES[0], t: now, i: 0 };
-  S.shakeT = now;
+  S.shakeT = now; buzz([120, 60, 120]);
   setMood('sad');
   say('최종 보스 AI 등장!\n퇴근 문까지 도망쳐!\n(스킬 1회 충전 완료)', 'bad');
 }
@@ -321,7 +369,7 @@ function checkBoss(now) {
     Object.assign(b, { x: b.sx, y: b.sy, t: 0, dx: 0, dy: 0, released: S.frozenUntil + 800 });
     return;
   }
-  S.lives--; S.hurtT = S.shakeT = now; setMood('sad');
+  S.lives--; S.hurtT = S.shakeT = now; setMood('sad'); buzz([80, 40, 80]);
   float(Math.round(pp.x), Math.round(pp.y), '넌 이제 꺼져!', '#8b5cf6');
   if (S.lives <= 0) { endGame(false); return; }
   S.shout = { text: '넌 이제 꺼져!', t: now, i: 0 };
@@ -347,7 +395,7 @@ function chooseDir(g) {
 function stepGhost(g, dt) {
   if (S.clock < g.released || S.clock < S.frozenUntil) return;
   if (g.t === 0 && isWall(g.x + g.dx, g.y + g.dy)) chooseDir(g);
-  g.t += G_SPEED * dt;
+  g.t += G_SPEED / 2 * (S.clock < S.slowUntil ? SLOW_RATE : 1) * dt;
   while (g.t >= 1) { g.t -= 1; g.x += g.dx; g.y += g.dy; chooseDir(g); }
 }
 const pos = e => ({ x: e.x + e.dx * e.t, y: e.y + e.dy * e.t });
@@ -362,7 +410,7 @@ function checkHits() {
       Object.assign(g, { x: g.sx, y: g.sy, t: 0, dx: 0, dy: -1, released: S.frozenUntil + 600 });
       continue;
     }
-    S.lives--; S.hurtT = S.shakeT = performance.now(); setMood('sad');
+    S.lives--; S.hurtT = S.shakeT = performance.now(); setMood('sad'); buzz([60, 40, 60]);
     float(Math.round(pp.x), Math.round(pp.y), g.label, C.red);
     if (S.lives <= 0) { endGame(false); return; }
     say(`"${g.label}"\n피드백 유령에게 잡힘! 컨펌 -1`, 'bad');
@@ -385,14 +433,35 @@ addEventListener('keydown', e => {
 });
 
 // 오른쪽 컨트롤 영역 좌표
-const PAD = { cx: 838, cy: 650, k: 74 };
 const PAD_KEYS = { up: [0, -1], left: [-1, 0], down: [0, 0], right: [1, 0] };
 const padRect = d => { const [ox, oy] = PAD_KEYS[d]; return { x: PAD.cx - PAD.k / 2 + ox * (PAD.k + 8), y: PAD.cy + oy * (PAD.k + 8), w: PAD.k, h: PAD.k }; };
-const BTN = { x: 722, y: 830, w: 232, h: 78 };
 const inR = (mx, my, r) => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
 
+// 모바일 조작: 스와이프 = 그 방향으로 / 맵 탭 = 앤 기준 탭한 쪽으로
+let swipe = null;
+const toLogical = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height]; };
+cv.addEventListener('pointermove', e => {
+  if (!swipe || S.phase !== 'play') return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (Math.hypot(dx, dy) < 16) return;
+  press(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  swipe = { x: e.clientX, y: e.clientY, moved: true, onMap: swipe.onMap };
+});
+cv.addEventListener('pointerup', e => {
+  if (swipe && !swipe.moved && swipe.onMap && S.phase === 'play') {
+    const [mx, my] = toLogical(e), p = pos(S.p);
+    const dx = mx - (tx(p.x) + T / 2), dy = my - (ty(p.y) + T / 2);
+    if (Math.hypot(dx, dy) > T * 0.6) press(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  }
+  swipe = null;
+});
+['pointercancel', 'lostpointercapture'].forEach(ev => cv.addEventListener(ev, () => swipe = null));
+cv.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('gesturestart', e => e.preventDefault());
 cv.addEventListener('pointerdown', e => {
   e.preventDefault();
+  try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  { const [mx, my] = toLogical(e); swipe = { x: e.clientX, y: e.clientY, moved: false, onMap: mx >= GX && mx <= GX + N * T && my >= GY && my <= GY + N * T }; }
   cv.focus();
   const r = cv.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width, my = (e.clientY - r.top) * H / r.height;
   if (S.phase === 'title') { start(); return; }
@@ -411,6 +480,13 @@ function drawBackground(now) {
   const g = ctx.createLinearGradient(0, 0, 0, 110); g.addColorStop(0, 'rgba(221,230,250,0)'); g.addColorStop(1, C.bg);
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, 110);
 
+  if (L.mobile) {
+    text('앤의 퇴근길 2: 픽셀 사수 작전', 18, 36, 24, C.ink, 'left', 'bold');
+    rr(440, 18, 146, 36, 18, '#f4f7ff', C.panelLine, 2);
+    text('ctrl N mini game', 513, 36.5, 13, C.sub, 'center');
+    rr(6, 64, W - 12, H - 72, 20, C.panel, C.panelLine, 3);
+    return;
+  }
   text('앤의 퇴근길: 픽셀 사수 작전 2', 40, 56, 36, C.ink, 'left', 'bold');
   rr(612, 26, 360, 56, 28, '#f4f7ff', C.panelLine, 2);
   text("디자이너 미니게임 '앤의 퇴근길' v2", 792, 55, 19, C.ink, 'center');
@@ -424,6 +500,20 @@ function heart(x, y, on) {
 }
 
 function drawHUD() {
+  if (L.mobile) {
+    rr(14, 76, W - 28, 64, 14, 'rgba(255,255,255,.85)');
+    for (let i = 0; i < LIVES; i++) heart(28 + i * 30, 96, i < S.lives);
+    if (S.boss) text('보스 AI → 퇴근 문!', 128, 108.5, 16, '#6d28d9', 'left', 'bold');
+    else text(`에셋 ${S.got}/${S.total}`, 128, 108.5, 18, C.ink);
+    text('스킬 [', 300, 108.5, 18, C.ink);
+    for (let i = 0; i < SKILL_MAX; i++) { ctx.fillStyle = i < S.gauge ? C.ink : '#c8cfdf'; ctx.fillRect(352 + i * 9, 98, 5, 21); }
+    text(']', 352 + SKILL_MAX * 9 + 2, 108.5, 18, C.ink);
+    const left = Math.max(0, S.frozenUntil - S.clock);
+    const sl = Math.max(0, S.slowUntil - S.clock);
+    if (left > 0) text(`정렬 ${Math.ceil(left / 1000)}s`, 572, 108.5, 15, C.blue, 'right', 'bold');
+    else if (sl > 0) { hourglass(530, 108, 2.2); text(`${Math.ceil(sl / 1000)}s`, 572, 108.5, 15, '#b8860b', 'right', 'bold'); }
+    return;
+  }
   rr(42, 126, 440, 160, 18, 'rgba(255,255,255,.82)');
   text('컨펌 횟수 (LIFE):', 64, 162, 22, C.ink);
   for (let i = 0; i < LIVES; i++) heart(258 + i * 32, 150, i < S.lives);
@@ -438,6 +528,8 @@ function drawHUD() {
   text(']', gx + SKILL_MAX * 10 + 2, 250, 22, C.ink);
   const left = Math.max(0, S.frozenUntil - S.clock);
   if (left > 0) text(`정렬 중 ${Math.ceil(left / 1000)}s`, gx + SKILL_MAX * 10 + 24, 250, 18, C.blue, 'left', 'bold');
+  const sl = Math.max(0, S.slowUntil - S.clock);
+  if (sl > 0) { const t = `슬로우 ${Math.ceil(sl / 1000)}s`; ctx.font = F(18, 'bold'); hourglass(462 - ctx.measureText(t).width - 16, 206, 2.6); text(t, 462, 206, 18, '#b8860b', 'right', 'bold'); }
 }
 
 function drawWall(x, y) {
@@ -476,7 +568,12 @@ function sparkle(cx, cy, s, a, col = '#ffffff') {
   ctx.quadraticCurveTo(cx, cy, cx - s, cy); ctx.quadraticCurveTo(cx, cy, cx, cy - s); ctx.fill(); ctx.globalAlpha = 1;
 }
 
-function drawMaze(now) {
+// 바닥·벽은 변하지 않으니 한 번만 그려서 재사용 (모바일 프레임 절약)
+function buildMazeLayer() {
+  const c = document.createElement('canvas'), size = N * T + 16;
+  c.width = c.height = Math.ceil(size * SCALE);
+  const prev = ctx; ctx = c.getContext('2d');
+  ctx.setTransform(SCALE, 0, 0, SCALE, -(GX - 8) * SCALE, -(GY - 8) * SCALE);
   rr(GX - 8, GY - 8, N * T + 16, N * T + 16, 10, '#5f8a73');
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     if (MAP[y][x] === '#') continue;
@@ -486,15 +583,34 @@ function drawMaze(now) {
     // 벽 그림자
     if (y > 0 && MAP[y - 1][x] === '#') { ctx.fillStyle = 'rgba(60,100,80,.12)'; ctx.fillRect(X, Y, T, 6); }
   }
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (MAP[y][x] === '#') drawWall(x, y);
+  ctx = prev;
+  return c;
+}
+
+const HOURGLASS = ['FFFFFFF', '.GSSSG.', '.GSSSG.', '..GSG..', '...S...', '..G.G..', '.G.S.G.', '.GSSSG.', 'FFFFFFF'];
+function hourglass(cx, cy, s, rot = 0) {
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(rot);
+  drawPix(HOURGLASS, { F: '#8a5a2b', G: '#9fd6f2', S: '#f6c945' }, -3.5 * s, -4.5 * s, s, '#3b2a18');
+  ctx.restore();
+}
+
+function drawMaze(now) {
+  if (!mazeLayer) mazeLayer = buildMazeLayer();
+  ctx.drawImage(mazeLayer, GX - 8, GY - 8, N * T + 16, N * T + 16);
   for (const s of S.sparkles) sparkle(tx(s.x) + 12, ty(s.y) + 14, 5, 0.35 + 0.3 * Math.sin(now / 400 + s.ph), '#ffffff');
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const c = S.cell[y][x], X = tx(x), Y = ty(y);
-    if (MAP[y][x] === '#') { drawWall(x, y); continue; }
-    if (c === 2) diamond(X + T / 2, Y + T / 2 + Math.sin(now / 300 + x + y) * 2, 9, 0.6 + 0.4 * Math.sin(now / 250 + x));
+    if (MAP[y][x] === '#') continue;
+    if (c === 4) {
+      ctx.fillStyle = `rgba(246,201,69,${0.25 + 0.15 * Math.sin(now / 250)})`; ctx.beginPath(); ctx.arc(X + T / 2, Y + T / 2, T * 0.45, 0, 7); ctx.fill();
+      const flip = (now % 3000) < 400 ? ((now % 3000) / 400) * Math.PI : 0;   // 가끔 뒤집힘
+      hourglass(X + T / 2, Y + T / 2 + Math.sin(now / 300) * 2, T * 0.075, flip);
+    } else if (c === 2) diamond(X + T / 2, Y + T / 2 + Math.sin(now / 300 + x + y) * 2, 9, 0.6 + 0.4 * Math.sin(now / 250 + x));
     else if (c === 3) {
       const i = S.files[x + ',' + y], bob = Math.sin(now / 280 + x) * 3;
       ctx.fillStyle = 'rgba(74,124,240,.18)'; ctx.beginPath(); ctx.arc(X + T / 2, Y + T / 2, 24 + 3 * Math.sin(now / 220), 0, 7); ctx.fill();
-      drawImg(ICONS[i], X + T / 2, Y + T - 6 + bob, 38);
+      drawImg(ICONS[i], X + T / 2, Y + T - 6 + bob, T * 0.76);
       sparkle(X + T - 6, Y + 6, 6, 0.6 + 0.4 * Math.sin(now / 200 + x), '#ffe680');
     }
   }
@@ -512,12 +628,13 @@ function drawGhost(g, now) {
   const frozen = S.clock < S.frozenUntil;
   const blink = frozen && S.frozenUntil - S.clock < 1500 && Math.floor(now / 150) % 2;
   const waiting = S.clock < g.released;
-  const bob = frozen ? 0 : Math.sin(now / 200 + g.sx * 2) * 3;
+  const slow = S.clock < S.slowUntil && !frozen;
+  const bob = frozen ? 0 : Math.sin(now / (slow ? 700 : 200) + g.sx * 2) * 3;
   const pal = frozen && !blink ? { W: '#dfe9ff', K: '#3b6fd1', r: '#b8cdf7' } : { W: '#f7f9ff', K: '#2b3556', r: '#f4b3c2' };
   const map = Math.floor(now / 180) % 2 ? GHOST : [...GHOST.slice(0, 9), GHOST_FEET];
   ctx.globalAlpha = waiting ? 0.55 : 1;
   ctx.fillStyle = 'rgba(40,70,60,.16)'; ctx.beginPath(); ctx.ellipse(X + T / 2, Y + T - 5, 14, 4, 0, 0, 7); ctx.fill();
-  drawPix(map, pal, X + 7, Y + 5 + bob, 3.6, frozen && !blink ? '#3b6fd1' : '#8f9cc4');
+  drawPix(map, pal, X + T * 0.14, Y + T * 0.1 + bob, T * 0.072, frozen && !blink ? '#3b6fd1' : '#8f9cc4');
   // 피그마 선택 브래킷 + 번호 핀
   const sc = frozen ? C.blue : C.orange, L = 9;
   ctx.fillStyle = sc;
@@ -529,6 +646,7 @@ function drawGhost(g, now) {
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
   text(String(g.no), X + T - 2, Y + T - 1, 11, '#fff', 'center', 'bold');
   if (!waiting) pill(g.label, X + T / 2, Y - 12, 13, frozen ? C.blue : C.ink, frozen ? C.blue : undefined);
+  if (slow) { hourglass(X + 6, Y + 8, T * 0.045); if (Math.floor(now / 400) % 2) text('z', X + T - 4, Y + 6, 13, '#8a5a2b', 'center', 'bold'); }
   ctx.globalAlpha = 1;
 }
 
@@ -549,7 +667,7 @@ function drawBoss(now) {
   const frozen = S.clock < S.frozenUntil, waiting = S.clock < b.released;
   const intro = S.clock < S.bossIntroUntil;
   const grow = intro ? ease(Math.min(1, (S.clock - b.born) / 700)) : 1;
-  const s = 5 * grow, w = 12 * s, cx = X + T / 2, by = Y + T - 2;
+  const s = T / 10 * grow, w = 12 * s, cx = X + T / 2, by = Y + T - 2;
   const bob = frozen ? 0 : Math.sin(now / 120) * 3;
   // 보라색 오라
   ctx.fillStyle = `rgba(139,92,246,${frozen ? 0.12 : 0.22 + 0.1 * Math.sin(now / 150)})`;
@@ -616,8 +734,8 @@ function drawPlayer(now) {
   const hop = moving ? Math.abs(Math.sin(S.p.walk * 14)) * 4 : 0;
   const blink = now - S.hurtT < 1200 && Math.floor((now - S.hurtT) / 100) % 2 === 0;
   ctx.fillStyle = 'rgba(40,70,60,.2)'; ctx.beginPath(); ctx.ellipse(cx, by, 16 - jump / 6, 5, 0, 0, 7); ctx.fill();
-  if (!blink) drawImg(S.phase === 'clear' ? ANNE_HAPPY : ANNE, cx, by - hop - jump, 70, S.p.face < 0);
-  if (S.phase === 'clear') shout(cx, by - 70 - jump - 8, '퇴근이다~!');
+  if (!blink) drawImg(S.phase === 'clear' ? ANNE_HAPPY : ANNE, cx, by - hop - jump, T * 1.4, S.p.face < 0);
+  if (S.phase === 'clear') shout(cx, by - T * 1.4 - jump - 8, '퇴근이다~!', L.mobile ? 16 : 20);
 }
 
 function drawFX(now) {
@@ -625,6 +743,11 @@ function drawFX(now) {
   ctx.save(); ctx.beginPath(); ctx.rect(GX, GY, N * T, N * T); ctx.clip();
   for (const f of S.fx) {
     const k = (now - f.t0) / 900, cx = tx(f.x) + T / 2, cy = ty(f.y) + T / 2;
+    if (f.kind === 'slow') {
+      ctx.globalAlpha = 1 - k; ctx.strokeStyle = '#d79c1b'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(cx, cy, T * (0.5 + 8 * ease(k)), 0, 7); ctx.stroke();
+      ctx.globalAlpha = 1; continue;
+    }
     if (f.kind === 'poof') {
       ctx.globalAlpha = 1 - k; ctx.fillStyle = '#ffffff';
       for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, r = 8 + 30 * ease(k); ctx.fillRect(cx + Math.cos(a) * r - 4, cy + Math.sin(a) * r - 4, 8, 8); }
@@ -668,17 +791,19 @@ function retroWindow(x, y, w, h, title = '') {
 }
 
 function drawPopup(now) {
-  const x = 708, y = 126, w = 254, h = 430;
+  const P = L.pop, { x, y, w, h } = P;
   retroWindow(x, y, w, h);
+  if (P.tail) {
   // 말풍선 꼬리
   ctx.fillStyle = '#fbfcff'; ctx.strokeStyle = '#5d86e6'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(x + 40, y + h - 2); ctx.lineTo(x + 26, y + h + 26); ctx.lineTo(x + 72, y + h - 2); ctx.fill();
   ctx.beginPath(); ctx.moveTo(x + 40, y + h); ctx.lineTo(x + 26, y + h + 26); ctx.lineTo(x + 72, y + h); ctx.stroke();
+  }
   // 메시지
   const tone = S.msg.tone, col = tone === 'bad' ? C.red : C.ink;
   ctx.globalAlpha = Math.min(1, (now - S.msg.t) / 180);
-  if (S.phase === 'clear') text('퇴근이다~!', x + w / 2, y + 110, 34, C.blue, 'center', 'bold');
-  else wrap(S.msg.text, w - 36, 18, 'bold').slice(0, 5).forEach((l, i) => text(l, x + 18, y + 62 + i * 27, 18, col, 'left', 'bold'));
+  if (S.phase === 'clear') text('퇴근이다~!', x + w / 2, y + P.clearY, P.clearFs, C.blue, 'center', 'bold');
+  else wrap(S.msg.text, w - 32, P.fs, 'bold').slice(0, P.lines).forEach((l, i) => text(l, x + 16, y + P.msgY + i * P.lh, P.fs, col, 'left', 'bold'));
   ctx.globalAlpha = 1;
   // 앤 전신 — 표정: 수집 = 즐거움, 유령 = 슬픔
   const age = now - S.mood.t;
@@ -686,7 +811,7 @@ function drawPopup(now) {
   if (S.phase === 'play' && age > (kind === 'sad' ? 2000 : 1400)) kind = 'normal';
   const im = kind === 'happy' ? ANNE_HAPPY : kind === 'sad' ? ANNE_SAD : ANNE;
   if (im.naturalWidth) {
-    const boxTop = y + 196, boxH = h - 206;
+    const boxH = P.boxH;
     let ih = boxH, iw = ih * im.naturalWidth / im.naturalHeight;
     if (iw > w - 40) { iw = w - 40; ih = iw * im.naturalHeight / im.naturalWidth; }
     let dy = 0;
@@ -731,12 +856,12 @@ function drawControls(now) {
   rr(b.x, b.y + 6, b.w, b.h, 10, ready ? '#2f5fc9' : '#a9afbd');
   rr(b.x, b.y + d, b.w, b.h, 10, ready ? C.blue : '#d4d7de', ready ? '#bcd0ff' : '#e9ebf0', 3);
   if (ICONS[1].naturalWidth) { ctx.globalAlpha = ready ? 1 : 0.45; drawImg(ICONS[1], b.x + 34, b.y + d + b.h / 2 + 18, 36); ctx.globalAlpha = 1; }
-  text('스냅 투 그리드!', b.x + 128, b.y + d + b.h / 2 - 6, 22, ready ? '#fff' : '#9aa0ad', 'center', 'bold');
-  text(ready ? 'SPACE' : `에셋 ${SKILL_MAX - S.gauge}개 더`, b.x + 128, b.y + d + b.h / 2 + 18, 13, ready ? '#dfe8ff' : '#9aa0ad', 'center');
+  text('스냅 투 그리드!', b.x + 24 + b.w / 2, b.y + d + b.h / 2 - 6, 22, ready ? '#fff' : '#9aa0ad', 'center', 'bold');
+  text(ready ? (L.mobile ? '터치!' : 'SPACE') : `에셋 ${SKILL_MAX - S.gauge}개 더`, b.x + 24 + b.w / 2, b.y + d + b.h / 2 + 18, 13, ready ? '#dfe8ff' : '#9aa0ad', 'center');
   sparkle(b.x + b.w - 14, b.y + d + b.h - 16, 10, ready ? 0.6 + 0.4 * Math.sin(now / 200) : 0.7, '#ffffff');
   // 장식 반짝이
-  sparkle(965, 600, 8, 0.6 + 0.3 * Math.sin(now / 500), '#ffffff');
-  sparkle(32, 520, 7, 0.5 + 0.3 * Math.sin(now / 600 + 1), '#ffffff');
+  if (!L.mobile) sparkle(965, 600, 8, 0.6 + 0.3 * Math.sin(now / 500), '#ffffff');
+  if (!L.mobile) sparkle(32, 520, 7, 0.5 + 0.3 * Math.sin(now / 600 + 1), '#ffffff');
 }
 
 function bigWindow(x, y, w, h, title) {
@@ -763,6 +888,8 @@ function drawOverlay(now) {
   if (S.phase !== 'title' && now - S.endT < delay) return;
   const k = S.phase === 'title' ? 1 : Math.min(1, (now - S.endT - delay) / 300);
   ctx.fillStyle = `rgba(27,34,54,${0.42 * k})`; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  if (L.mobile) { const z = (W - 12) / 660; ctx.translate(W / 2 - 500 * z, H / 2 - 500 * z); ctx.scale(z, z); }
   ctx.globalAlpha = k;
   if (S.phase === 'title') {
     bigWindow(180, 150, 640, 690, 'anne_퇴근길_v2.exe');
@@ -771,10 +898,10 @@ function drawOverlay(now) {
     text('앤의 퇴근길: 픽셀 사수 작전 2', 500, 482, 30, C.ink, 'center', 'bold');
     text('피드백 유령을 피해 에셋을 모으고 칼퇴하자', 500, 518, 17, C.sub, 'center');
     const rules = [
-      ['이동', '방향키 / WASD (화면 방향키 클릭도 OK)'],
-      ['수집', '다이아 + 에셋 파일 20개 전부 모으기'],
+      ['이동', L.mobile ? '화면을 스와이프하거나 방향키 터치' : '방향키 / WASD (화면 방향키 클릭도 OK)'],
+      ['수집', '에셋 20개 전부 · 모래시계 = 유령 슬로우'],
       ['유령', '닿으면 컨펌 -1 (3번이면 게임오버)'],
-      ['스킬', '게이지가 차면 SPACE · 5초간 적 정지'],
+      ['스킬', L.mobile ? '게이지가 차면 버튼 터치 · 5초간 적 정지' : '게이지가 차면 SPACE · 5초간 적 정지'],
       ['보스', '에셋을 다 모으면 AI 등장 → 퇴근 문까지!'],
     ];
     rules.forEach(([a, b], i) => {
@@ -783,7 +910,7 @@ function drawOverlay(now) {
       text(b, 330, y + 1, 17, a ? C.ink : C.sub);
     });
     rr(370, 766, 260, 52, 26, Math.floor(now / 500) % 2 ? C.blue : '#3b6ae0');
-    text('ENTER · 출근하기', 500, 793, 20, '#fff', 'center', 'bold');
+    text(L.mobile ? '탭해서 출근하기' : 'ENTER · 출근하기', 500, 793, 20, '#fff', 'center', 'bold');
   } else {
     const win = S.phase === 'clear';
     bigWindow(230, 240, 540, 480, win ? 'stage_clear.fig' : 'game_over.psd');
@@ -794,15 +921,17 @@ function drawOverlay(now) {
     wrap(S.endCopy, 470, 18).forEach((l, i) => text(l, 500, 558 + i * 26, 18, C.ink, 'center'));
     text(`수집 ${S.got}/${S.total} · 남은 컨펌 ${S.lives} · ${Math.floor(S.clock / 1000)}초`, 500, 624, 15, C.sub, 'center');
     rr(375, 650, 250, 48, 24, win ? C.blue : C.ink);
-    text('R · 다시 출근하기', 500, 675, 18, '#fff', 'center', 'bold');
+    text(L.mobile ? '탭해서 다시 출근하기' : 'R · 다시 출근하기', 500, 675, 18, '#fff', 'center', 'bold');
   }
   ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
 let last = performance.now();
+document.addEventListener('visibilitychange', () => { last = performance.now(); });
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  if (S.phase === 'play') {
+  if (S.phase === 'play' && !ROTATE) {
     S.clock += dt * 1000;
     if (S.clock >= S.readyUntil) {
       stepPlayer(dt);
@@ -825,6 +954,12 @@ function frame(now) {
   drawPopup(now);
   drawControls(now);
   drawOverlay(now);
+  if (ROTATE) {                                     // 폰 가로 모드 안내
+    ctx.fillStyle = 'rgba(27,34,54,.88)'; ctx.fillRect(0, 0, W, H);
+    drawImg(ANNE, W / 2, H / 2 + 40, 300);
+    text('휴대폰을 세로로 돌려주세요', W / 2, H / 2 + 120, 44, '#fff', 'center', 'bold');
+    text('세로 화면에서 더 크게 플레이할 수 있어요', W / 2, H / 2 + 180, 26, '#cfd8f0', 'center');
+  }
   requestAnimationFrame(frame);
 }
 
